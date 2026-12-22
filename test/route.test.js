@@ -519,3 +519,51 @@ function lastTurnRate(app) {
 function settle() {
   return new Promise((resolve) => setImmediate(resolve))
 }
+
+test('route steering follows calcValues that reach only subscribers', async () => {
+  const app = routeApp()
+  delete app.paths['navigation.course.calcValues.bearingTrackTrue.value']
+  const controller = createController(app, DEFAULTS)
+  assert.equal(routeActionAvailable(controller), false)
+
+  controller.followRouteValues()
+  app.onDelta({
+    updates: [
+      {
+        values: [
+          { path: 'navigation.course.calcValues.bearingTrackTrue', value: degToRad(90) }
+        ]
+      }
+    ]
+  })
+
+  assert.equal(routeActionAvailable(controller), true)
+  await controller.provider.courseCurrentPoint()
+  assert.equal(controller.getInfo().target, degToRad(90))
+})
+
+test('a cleared course stops route steering from subscribed calcValues', () => {
+  const app = routeApp()
+  const controller = createController(app, DEFAULTS)
+  controller.followRouteValues()
+
+  app.onDelta({
+    updates: [
+      {
+        values: [
+          { path: 'navigation.course.calcValues.bearingTrackTrue', value: null },
+          { path: 'navigation.course.calcValues.bearingTrackMagnetic', value: null },
+          { path: 'navigation.course.calcValues.bearingMagnetic', value: null }
+        ]
+      }
+    ]
+  })
+
+  assert.equal(routeActionAvailable(controller), false)
+})
+
+function routeActionAvailable(controller) {
+  return controller
+    .getInfo()
+    .options.actions.find((action) => action.id === 'courseCurrentPoint').available
+}

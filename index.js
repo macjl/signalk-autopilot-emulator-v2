@@ -138,6 +138,7 @@ function pluginFactory(app) {
 
       app.registerAutopilotProvider(controller.provider, [options.deviceId])
       publishMetadata(app, options)
+      controller.followRouteValues()
       controller.publishAutopilot()
       controller.publishOutput()
       controller.startAutoAdvance()
@@ -173,6 +174,15 @@ function createController(app, options) {
   let dodgeBaseTarget = restored.dodgeBaseTarget
   const unsubscribes = []
   let stopped = false
+  // Current Signal K servers keep v2 deltas, such as the Course API's
+  // calcValues, out of the full model that getSelfPath reads, so they reach
+  // only subscribers. Values received here win; getSelfPath serves servers
+  // that still store them in the full model.
+  const routeValues = new Map()
+  const routeSource = {
+    getSelfPath: (path) =>
+      routeValues.has(path) ? routeValues.get(path) : app.getSelfPath?.(path)
+  }
 
   const provider = {
     getData: async () => getInfo(),
@@ -260,7 +270,7 @@ function createController(app, options) {
       publishOutput()
     },
     courseCurrentPoint: async () => {
-      const routeTarget = readRouteTarget(app, options)
+      const routeTarget = readRouteTarget(routeSource, options)
       if (routeTarget === null) {
         throw commandError('Route data unavailable', 409)
       }
@@ -320,7 +330,7 @@ function createController(app, options) {
 
   function getActions(engaged) {
     const windMode = WIND_MODES.has(selectedMode)
-    const routeAvailable = readRouteTarget(app, options) !== null
+    const routeAvailable = readRouteTarget(routeSource, options) !== null
     return [
       { id: 'dodge', name: 'Dodge', available: engaged },
       { id: 'tack', name: 'Tack', available: engaged && windMode },
@@ -372,7 +382,7 @@ function createController(app, options) {
 
   function ensureTargetForMode() {
     if (selectedMode === 'route') {
-      const routeTarget = readRouteTarget(app, options)
+      const routeTarget = readRouteTarget(routeSource, options)
       if (routeTarget !== null) {
         target = normalizeTargetForMode(routeTarget, selectedMode)
         return
@@ -387,7 +397,7 @@ function createController(app, options) {
 
   function readInitialTargetForMode() {
     if (selectedMode === 'route') {
-      const routeTarget = readRouteTarget(app, options)
+      const routeTarget = readRouteTarget(routeSource, options)
       if (routeTarget !== null) {
         return normalizeTargetForMode(routeTarget, selectedMode)
       }
@@ -442,11 +452,40 @@ function createController(app, options) {
 
   function refreshTargetForMode() {
     if (state === STATE_AUTO && selectedMode === 'route') {
-      const routeTarget = readRouteTarget(app, options)
+      const routeTarget = readRouteTarget(routeSource, options)
       if (routeTarget !== null) {
         target = normalizeTargetForMode(routeTarget, selectedMode)
       }
     }
+  }
+
+  function followRouteValues() {
+    const streamPaths = new Map(
+      unique([
+        options.routeTrackTruePath,
+        options.routeTrackMagneticPath,
+        options.routeBearingMagneticPath,
+        options.routeXtePath
+      ]).map((path) => [path.replace(/\.value$/, ''), path])
+    )
+    app.subscriptionmanager.subscribe(
+      {
+        context: 'vessels.self',
+        subscribe: [...streamPaths.keys()].map((path) => ({ path, policy: 'instant' }))
+      },
+      unsubscribes,
+      (error) => app.error(`${PLUGIN_ID} route value subscription failed: ${error}`),
+      (delta) => {
+        for (const update of delta.updates ?? []) {
+          for (const entry of update.values ?? []) {
+            const path = streamPaths.get(entry.path)
+            if (path !== undefined) {
+              routeValues.set(path, entry.value)
+            }
+          }
+        }
+      }
+    )
   }
 
   function startAutoAdvance() {
@@ -513,6 +552,7 @@ function createController(app, options) {
     getInfo,
     publishAutopilot,
     publishOutput,
+    followRouteValues,
     startAutoAdvance,
     stop() {
       stopped = true
