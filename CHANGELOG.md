@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.12
+
+- Restore route steering on current Signal K servers by subscribing to the
+  Course API's calculated bearings and cross-track error.
+
 ## 0.1.11
 
 - Make `courseNextPoint` advance the active route, preserving its direction, and
